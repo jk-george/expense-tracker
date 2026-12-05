@@ -6,11 +6,13 @@ Run:  python3 server.py   then open http://localhost:8765
 """
 import csv
 import io
+import calendar
 import json
 import math
 import os
 import sqlite3
-from datetime import date
+import threading
+from datetime import date, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -20,6 +22,9 @@ STATIC = os.path.join(HERE, "static")
 PORT = int(os.environ.get("PORT", "8765"))
 
 FIELDS = ("date", "kind", "amount", "category", "party", "description")
+FREQUENCIES = ("weekly", "monthly")
+RECURRENCES = ("once",) + FREQUENCIES
+_catch_up_lock = threading.Lock()
 
 
 def db():
@@ -43,6 +48,83 @@ def init_db():
             )"""
         )
         conn.execute("CREATE INDEX IF NOT EXISTS idx_tx_date ON transactions(date)")
+        # A series is a recurring payment; its occurrences are materialised into
+        # `transactions` as their dates arrive (see catch_up).
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS series (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                kind        TEXT NOT NULL CHECK (kind IN ('in', 'out')),
+                amount      REAL NOT NULL CHECK (amount > 0),
+                category    TEXT NOT NULL DEFAULT '',
+                party       TEXT NOT NULL DEFAULT '',
+                description TEXT NOT NULL DEFAULT '',
+                frequency   TEXT NOT NULL CHECK (frequency IN ('weekly', 'monthly')),
+                start_date  TEXT NOT NULL,
+                end_date    TEXT,                     -- inclusive; NULL = no end
+                generated   INTEGER NOT NULL DEFAULT 0, -- occurrences materialised so far
+                active      INTEGER NOT NULL DEFAULT 1,
+                created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+            )"""
+        )
+        # Migrate databases created before recurrence existed.
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(transactions)")}
+        if "recurrence" not in cols:
+            conn.execute("ALTER TABLE transactions ADD COLUMN recurrence TEXT NOT NULL DEFAULT 'once'")
+        if "series_id" not in cols:
+            conn.execute("ALTER TABLE transactions ADD COLUMN series_id INTEGER REFERENCES series(id)")
+
+
+def add_months(d, n):
+    """d plus n months, clamped to the end of shorter months (31 Jan + 1 -> 28/29 Feb)."""
+    y, m = divmod(d.month - 1 + n, 12)
+    year, month = d.year + y, m + 1
+    return date(year, month, min(d.day, calendar.monthrange(year, month)[1]))
+
+
+def occurrence(start, frequency, n):
+    """Date of the n-th occurrence (0-based), always computed from the start so days never drift."""
+    if frequency == "weekly":
+        return start + timedelta(weeks=n)
+    return add_months(start, n)
+
+
+def catch_up(today=None):
+    """Record every recurring occurrence due on or before today. Returns how many were added."""
+    today = today or date.today()
+    added = 0
+    with _catch_up_lock, db() as conn:
+        for s in conn.execute("SELECT * FROM series WHERE active = 1").fetchall():
+            start = date.fromisoformat(s["start_date"])
+            end = date.fromisoformat(s["end_date"]) if s["end_date"] else None
+            n = s["generated"]
+            while True:
+                d = occurrence(start, s["frequency"], n)
+                if end and d > end:
+                    conn.execute("UPDATE series SET active = 0 WHERE id = ?", (s["id"],))
+                    break
+                if d > today:
+                    break
+                conn.execute(
+                    f"INSERT INTO transactions ({', '.join(FIELDS)}, recurrence, series_id) "
+                    f"VALUES ({', '.join('?' * (len(FIELDS) + 2))})",
+                    [d.isoformat(), s["kind"], s["amount"], s["category"], s["party"],
+                     s["description"], s["frequency"], s["id"]],
+                )
+                n += 1
+                added += 1
+            conn.execute("UPDATE series SET generated = ? WHERE id = ?", (n, s["id"]))
+    return added
+
+
+def list_series(today=None):
+    today = today or date.today()
+    with db() as conn:
+        rows = [dict(r) for r in conn.execute("SELECT * FROM series ORDER BY active DESC, id DESC")]
+    for r in rows:
+        nxt = occurrence(date.fromisoformat(r["start_date"]), r["frequency"], r["generated"])
+        ended = r["end_date"] and nxt.isoformat() > r["end_date"]
+        r["next_date"] = None if (not r["active"] or ended) else nxt.isoformat()
+    return rows
 
 
 def validate(data):
@@ -69,6 +151,22 @@ def validate(data):
         "description": str(data.get("description", "")).strip()[:500],
     }
     return row, None
+
+
+def validate_recurrence(data, start):
+    """Return (recurrence, end_date_or_None, error) for a new payment starting on `start`."""
+    rec = data.get("recurrence") or "once"
+    if rec not in RECURRENCES:
+        return None, None, "recurrence must be one of: " + ", ".join(RECURRENCES)
+    end = None
+    if rec != "once" and data.get("end_date"):
+        try:
+            end = date.fromisoformat(str(data["end_date"]).strip()).isoformat()
+        except ValueError:
+            return None, None, "end_date must be YYYY-MM-DD"
+        if end < start:
+            return None, None, "end_date must be on or after the start date"
+    return rec, end, None
 
 
 def query_transactions(params):
@@ -153,15 +251,19 @@ class Handler(BaseHTTPRequestHandler):
     def params(self):
         return {k: v[0] for k, v in parse_qs(urlparse(self.path).query).items()}
 
-    def tx_id(self):
+    def item_id(self, collection="transactions"):
         parts = urlparse(self.path).path.strip("/").split("/")
-        if len(parts) == 3 and parts[:2] == ["api", "transactions"] and parts[2].isdigit():
+        if len(parts) == 3 and parts[:2] == ["api", collection] and parts[2].isdigit():
             return int(parts[2])
         return None
 
     # --- routes ---
     def do_GET(self):
         path = urlparse(self.path).path
+        if path.startswith("/api/"):
+            catch_up()  # record any recurring payments that have fallen due
+        if path == "/api/series":
+            return self.send(200, list_series())
         if path == "/api/transactions":
             return self.send(200, query_transactions(self.params()))
         if path == "/api/summary":
@@ -174,9 +276,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/export.csv":
             buf = io.StringIO()
             w = csv.writer(buf)
-            w.writerow(("id",) + FIELDS)
+            w.writerow(("id",) + FIELDS + ("recurrence",))
             for r in query_transactions(self.params()):
-                w.writerow([r["id"]] + [r[f] for f in FIELDS])
+                w.writerow([r["id"]] + [r[f] for f in FIELDS] + [r["recurrence"]])
             return self.send(200, buf.getvalue(), "text/csv",
                              {"Content-Disposition": "attachment; filename=transactions.csv"})
         if path in ("/", "/index.html"):
@@ -193,16 +295,32 @@ class Handler(BaseHTTPRequestHandler):
         row, err = validate(data)
         if err:
             return self.send(400, {"error": err})
+        rec, end, err = validate_recurrence(data, row["date"])
+        if err:
+            return self.send(400, {"error": err})
+        if rec == "once":
+            with db() as conn:
+                cur = conn.execute(
+                    f"INSERT INTO transactions ({', '.join(FIELDS)}) VALUES ({', '.join('?' * len(FIELDS))})",
+                    [row[f] for f in FIELDS],
+                )
+                row["id"] = cur.lastrowid
+            return self.send(201, {**row, "recurrence": "once"})
+        # Recurring: create the series, then record whatever is already due.
         with db() as conn:
             cur = conn.execute(
-                f"INSERT INTO transactions ({', '.join(FIELDS)}) VALUES ({', '.join('?' * len(FIELDS))})",
-                [row[f] for f in FIELDS],
+                "INSERT INTO series (kind, amount, category, party, description, frequency, start_date, end_date) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                [row["kind"], row["amount"], row["category"], row["party"], row["description"],
+                 rec, row["date"], end],
             )
-            row["id"] = cur.lastrowid
-        self.send(201, row)
+            sid = cur.lastrowid
+        added = catch_up()
+        series = next(s for s in list_series() if s["id"] == sid)
+        self.send(201, {"series": series, "payments_added": added})
 
     def do_PUT(self):
-        tid = self.tx_id()
+        tid = self.item_id()
         if tid is None:
             return self.send(404, {"error": "not found"})
         data = self.read_json()
@@ -221,7 +339,15 @@ class Handler(BaseHTTPRequestHandler):
         self.send(200, {**row, "id": tid})
 
     def do_DELETE(self):
-        tid = self.tx_id()
+        sid = self.item_id("series")
+        if sid is not None:
+            # Stop a recurring payment. Payments already recorded are kept.
+            with db() as conn:
+                cur = conn.execute("UPDATE series SET active = 0 WHERE id = ?", (sid,))
+            if cur.rowcount == 0:
+                return self.send(404, {"error": "not found"})
+            return self.send(200, {"stopped": sid})
+        tid = self.item_id()
         if tid is None:
             return self.send(404, {"error": "not found"})
         with db() as conn:
@@ -233,6 +359,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     init_db()
+    catch_up()
     server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     print(f"Expense tracker running at http://localhost:{PORT}  (data: {DB_PATH})")
     try:
