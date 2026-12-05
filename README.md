@@ -6,7 +6,12 @@ A small local app for recording money coming in and going out, with the date of 
 - **Totals** for money in, money out and net, for whatever filter is active
 - **Filters:** a month picker, a custom date range, type, category and free-text search
 - **By-month bars** show in against out over time
-- **Edit / delete** any entry, and **export to CSV** (respects filters)
+- **Recurrence:** set a payment to repeat as a one-off, weekly or monthly, with an optional end date.
+  Each occurrence is recorded automatically once its date arrives. Monthly payments keep their day of
+  the month, using the last day in shorter months (for example, the 31st becomes 28 Feb). The
+  *Recurring* panel lists every series with its next due date and a **Stop** button. Stopping keeps
+  the payments already recorded.
+- **Edit / delete** any entry (for a recurring occurrence this affects that payment only), and **export to CSV** (respects filters)
 
 There is nothing to install: it uses only Python 3's standard library.
 
@@ -32,8 +37,16 @@ Options (environment variables):
 | Method | Path                     | Notes                                                    |
 |--------|--------------------------|----------------------------------------------------------|
 | GET    | `/api/transactions`      | Filters: `from`, `to` (YYYY-MM-DD), `kind` (`in`/`out`), `category`, `q` |
-| POST   | `/api/transactions`      | JSON: `date`, `kind`, `amount`, `party`, `category`, `description` |
+| POST   | `/api/transactions`      | JSON: `date`, `kind`, `amount`, `party`, `category`, `description`, plus optional `recurrence` (`once`/`weekly`/`monthly`) and `end_date` |
 | PUT    | `/api/transactions/{id}` | Same body as POST                                        |
 | DELETE | `/api/transactions/{id}` |                                                          |
 | GET    | `/api/summary`           | Totals, by month and by category (same filters)          |
 | GET    | `/api/export.csv`        | CSV download (same filters)                              |
+| GET    | `/api/series`            | Recurring payments, with `next_date`                     |
+| DELETE | `/api/series/{id}`       | Stop a recurring payment (recorded payments are kept)    |
+
+## Tests
+
+```sh
+python3 -m unittest -v
+```

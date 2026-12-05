@@ -55,6 +55,14 @@
   .error { color: var(--out); font-size: 13px; min-height: 18px; margin-top: 6px; }
   .editing-note { font-size: 13px; color: var(--accent); margin-bottom: 4px; display: none; }
   .link { background: none; border: none; color: var(--accent); padding: 0; }
+  .left { display: grid; gap: 16px; }
+  .pill.rec { color: var(--accent); border-color: var(--accent); margin-left: 4px; }
+  .hint { font-size: 12px; color: var(--muted); margin-top: 6px; }
+  .series-row { display: grid; grid-template-columns: 1fr auto; gap: 4px 10px; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 14px; }
+  .series-row:last-child { border-bottom: none; }
+  .series-row.stopped { opacity: .55; }
+  .series-row .amt { text-align: right; font-variant-numeric: tabular-nums; }
+  .series-row button { padding: 2px 8px; font-size: 12px; }
 </style>
 </head>
 <body>
@@ -76,6 +84,7 @@
   </section>
 
   <section class="grid layout">
+    <div class="left">
     <form class="card" id="form" autocomplete="off">
       <h2 id="form-title">Add payment</h2>
       <div class="editing-note" id="editing-note">Editing entry. <button type="button" class="link" id="cancel-edit">Cancel</button></div>
@@ -93,6 +102,20 @@
       <input id="f-category" list="cat-list" placeholder="e.g. Salary, Rent, Groceries">
       <label for="f-desc">Notes</label>
       <textarea id="f-desc" placeholder="Optional"></textarea>
+      <div id="rec-fields">
+        <label for="f-rec">Repeats</label>
+        <select id="f-rec">
+          <option value="once">One-off</option>
+          <option value="weekly">Weekly</option>
+          <option value="monthly">Monthly</option>
+        </select>
+        <div id="end-wrap" style="display:none">
+          <label for="f-end">Ends on <span style="font-weight:400">(optional)</span></label>
+          <input type="date" id="f-end">
+          <div class="hint" id="rec-hint"></div>
+        </div>
+      </div>
+      <div class="hint" id="series-note" style="display:none"></div>
       <div class="error" id="f-error"></div>
       <button class="primary" type="submit" id="f-submit">Add payment</button>
       <datalist id="cat-list"></datalist>
@@ -100,6 +123,12 @@
 
       <div class="months" id="months"></div>
     </form>
+
+    <div class="card" id="series-card" style="display:none">
+      <h2>Recurring</h2>
+      <div id="series"></div>
+    </div>
+    </div>
 
     <div class="card">
       <div class="filters">
@@ -158,10 +187,11 @@ function setKind(kind) {
 
 async function refresh() {
   const qs = filterParams();
-  const [rows, sum, cats] = await Promise.all([
-    api('/api/transactions?' + qs), api('/api/summary?' + qs), api('/api/categories'),
+  const [rows, sum, cats, series] = await Promise.all([
+    api('/api/transactions?' + qs), api('/api/summary?' + qs), api('/api/categories'), api('/api/series'),
   ]);
   state.rows = rows;
+  renderSeries(series);
 
   $('s-in').textContent = money(sum.total_in);
   $('s-out').textContent = money(sum.total_out);
@@ -181,7 +211,8 @@ async function refresh() {
   $('rows').innerHTML = rows.length ? rows.map(r => `
     <tr>
       <td style="white-space:nowrap">${fmtDate(r.date)}</td>
-      <td>${esc(r.party || (r.kind === 'in' ? 'Income' : 'Expense'))}
+      <td>${esc(r.party || (r.kind === 'in' ? 'Income' : 'Expense'))}${r.recurrence && r.recurrence !== 'once'
+            ? `<span class="pill rec" title="Recurring payment">↻ ${REC_LABEL[r.recurrence]}</span>` : ''}
           ${r.description ? `<div class="sub">${esc(r.description)}</div>` : ''}</td>
       <td>${r.category ? `<span class="pill">${esc(r.category)}</span>` : ''}</td>
       <td class="amt ${r.kind}">${r.kind === 'in' ? '+' : '−'}${money(r.amount)}</td>
@@ -202,15 +233,60 @@ async function refresh() {
     </div>`).join('') : '';
 }
 
+const REC_LABEL = { weekly: 'Weekly', monthly: 'Monthly' };
+
+function ordinal(n) {
+  const s = ['th', 'st', 'nd', 'rd'], v = n % 100;
+  return n + (s[(v - 20) % 10] || s[v] || s[0]);
+}
+
+function updateRecUI() {
+  const rec = $('f-rec').value, recurring = rec !== 'once';
+  $('end-wrap').style.display = recurring ? 'block' : 'none';
+  if (!state.editId) $('f-submit').textContent = recurring ? `Add ${rec} payment` : 'Add payment';
+  const d = $('f-date').value && new Date($('f-date').value + 'T00:00:00');
+  if (recurring && d) {
+    const when = rec === 'weekly'
+      ? `every ${d.toLocaleDateString(undefined, { weekday: 'long' })}`
+      : `on the ${ordinal(d.getDate())} of each month${d.getDate() > 28 ? ' (or the last day, in shorter months)' : ''}`;
+    $('rec-hint').textContent = `Starts on the date above and is recorded automatically ${when}.`;
+  }
+}
+
+function renderSeries(list) {
+  $('series-card').style.display = list.length ? 'block' : 'none';
+  $('series').innerHTML = list.map(s => `
+    <div class="series-row ${s.next_date ? '' : 'stopped'}">
+      <div>${esc(s.party || (s.kind === 'in' ? 'Income' : 'Expense'))}
+        <span class="pill rec">↻ ${REC_LABEL[s.frequency]}</span>
+        <div class="sub">${s.next_date ? `Next: ${fmtDate(s.next_date)}` : 'Stopped'}${s.end_date ? ` · ends ${fmtDate(s.end_date)}` : ''}</div></div>
+      <div class="amt ${s.kind}" style="color:var(--${s.kind})">${s.kind === 'in' ? '+' : '−'}${money(s.amount)}
+        ${s.next_date ? `<div><button data-stop="${s.id}">Stop</button></div>` : ''}</div>
+    </div>`).join('');
+}
+
 function resetForm() {
   state.editId = null;
   $('form').reset();
   $('f-date').value = today();
   $('f-error').textContent = '';
   $('form-title').textContent = 'Add payment';
-  $('f-submit').textContent = 'Add payment';
   $('editing-note').style.display = 'none';
+  $('rec-fields').style.display = 'block';
+  $('series-note').style.display = 'none';
+  updateRecUI();
 }
+
+$('f-rec').addEventListener('change', updateRecUI);
+$('f-date').addEventListener('change', updateRecUI);
+
+$('series').addEventListener('click', async e => {
+  const id = e.target.dataset.stop;
+  if (id && confirm('Stop this recurring payment? Payments already recorded are kept.')) {
+    await api('/api/series/' + id, { method: 'DELETE' });
+    refresh();
+  }
+});
 
 $('form').addEventListener('submit', async e => {
   e.preventDefault();
@@ -218,6 +294,7 @@ $('form').addEventListener('submit', async e => {
     kind: state.kind, date: $('f-date').value, amount: $('f-amount').value,
     party: $('f-party').value, category: $('f-category').value, description: $('f-desc').value,
   };
+  if (!state.editId) { body.recurrence = $('f-rec').value; body.end_date = $('f-end').value || null; }
   try {
     if (state.editId) await api('/api/transactions/' + state.editId, { method: 'PUT', body: JSON.stringify(body) });
     else await api('/api/transactions', { method: 'POST', body: JSON.stringify(body) });
@@ -237,6 +314,11 @@ $('rows').addEventListener('click', async e => {
     $('f-category').value = r.category; $('f-desc').value = r.description;
     $('form-title').textContent = 'Edit payment'; $('f-submit').textContent = 'Save changes';
     $('editing-note').style.display = 'block';
+    $('rec-fields').style.display = 'none';
+    const inSeries = r.recurrence && r.recurrence !== 'once';
+    $('series-note').style.display = inSeries ? 'block' : 'none';
+    $('series-note').textContent = inSeries
+      ? `Part of a ${r.recurrence} series. Changes apply to this payment only.` : '';
     $('f-amount').focus();
   }
   if (delId && confirm('Delete this payment?')) {
