@@ -1,0 +1,5 @@
+expenses.db
+*.db-journal
+__pycache__/
+.DS_Store
+.claude/worktrees/

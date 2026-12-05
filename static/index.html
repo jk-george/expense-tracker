@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Expense Tracker</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #fff; --text: #1c1f24; --muted: #6b7280; --border: #e3e6ea;
+    --in: #15803d; --in-bg: #e8f6ec; --out: #b91c1c; --out-bg: #fbeaea; --accent: #2f5bd3;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #14161a; --card: #1d2025; --text: #e8eaed; --muted: #9aa1ab; --border: #2c3038;
+      --in: #4ade80; --in-bg: #16301f; --out: #f87171; --out-bg: #3a1c1c; --accent: #7c9cf5; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.45 system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); }
+  main { max-width: 1100px; margin: 0 auto; padding: 24px 20px 60px; }
+  header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  h1 { font-size: 22px; margin: 0 0 16px; }
+  h2 { font-size: 15px; margin: 0 0 12px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+  .grid { display: grid; gap: 16px; }
+  .stats { grid-template-columns: repeat(3, 1fr); margin-bottom: 16px; }
+  .stat .label { color: var(--muted); font-size: 13px; }
+  .stat .value { font-size: 26px; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .layout { grid-template-columns: 340px 1fr; align-items: start; }
+  @media (max-width: 820px) { .layout, .stats { grid-template-columns: 1fr; } }
+  label { display: block; font-size: 13px; color: var(--muted); margin: 10px 0 4px; }
+  input, select, textarea, button { font: inherit; color: inherit; }
+  input, select, textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--border); border-radius: 7px; background: var(--bg); }
+  textarea { resize: vertical; min-height: 54px; }
+  button { cursor: pointer; border: 1px solid var(--border); background: var(--card); border-radius: 7px; padding: 8px 12px; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; width: 100%; margin-top: 14px; }
+  .kind-toggle { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .kind-toggle button.active[data-kind=in] { background: var(--in-bg); border-color: var(--in); color: var(--in); font-weight: 600; }
+  .kind-toggle button.active[data-kind=out] { background: var(--out-bg); border-color: var(--out); color: var(--out); font-weight: 600; }
+  .filters { display: flex; gap: 8px; flex-wrap: wrap; align-items: end; margin-bottom: 12px; }
+  .filters > div { flex: 1 1 120px; }
+  .filters label { margin-top: 0; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { font-size: 12px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+  td.amt, th.amt { text-align: right; white-space: nowrap; }
+  td.in { color: var(--in); } td.out { color: var(--out); }
+  .pill { display: inline-block; padding: 1px 8px; border-radius: 99px; font-size: 12px; background: var(--bg); border: 1px solid var(--border); }
+  .sub { color: var(--muted); font-size: 13px; }
+  .row-actions button { padding: 2px 8px; font-size: 13px; }
+  .empty { text-align: center; color: var(--muted); padding: 30px 0; }
+  .months { margin-top: 16px; }
+  .month-row { display: grid; grid-template-columns: 80px 1fr 110px; gap: 10px; align-items: center; margin: 6px 0; font-size: 13px; }
+  .bars { display: grid; gap: 3px; }
+  .bar { height: 8px; border-radius: 4px; min-width: 2px; }
+  .bar.in { background: var(--in); } .bar.out { background: var(--out); }
+  .error { color: var(--out); font-size: 13px; min-height: 18px; margin-top: 6px; }
+  .editing-note { font-size: 13px; color: var(--accent); margin-bottom: 4px; display: none; }
+  .link { background: none; border: none; color: var(--accent); padding: 0; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Expense Tracker</h1>
+    <div class="sub">Currency
+      <select id="currency" style="width:auto">
+        <option value="GBP">£ GBP</option><option value="USD">$ USD</option><option value="EUR">€ EUR</option>
+        <option value="INR">₹ INR</option><option value="CAD">$ CAD</option><option value="AUD">$ AUD</option>
+      </select>
+    </div>
+  </header>
+
+  <section class="grid stats">
+    <div class="card stat"><div class="label">Money in</div><div class="value" id="s-in" style="color:var(--in)">–</div></div>
+    <div class="card stat"><div class="label">Money out</div><div class="value" id="s-out" style="color:var(--out)">–</div></div>
+    <div class="card stat"><div class="label">Net</div><div class="value" id="s-net">–</div></div>
+  </section>
+
+  <section class="grid layout">
+    <form class="card" id="form" autocomplete="off">
+      <h2 id="form-title">Add payment</h2>
+      <div class="editing-note" id="editing-note">Editing entry. <button type="button" class="link" id="cancel-edit">Cancel</button></div>
+      <div class="kind-toggle">
+        <button type="button" data-kind="in">↓ Incoming</button>
+        <button type="button" data-kind="out" class="active">↑ Outgoing</button>
+      </div>
+      <label for="f-date">Date</label>
+      <input type="date" id="f-date" required>
+      <label for="f-amount">Amount</label>
+      <input type="number" id="f-amount" step="0.01" min="0.01" inputmode="decimal" required placeholder="0.00">
+      <label for="f-party" id="party-label">Paid to</label>
+      <input id="f-party" list="party-list" placeholder="e.g. Tesco, Employer, Landlord">
+      <label for="f-category">Category</label>
+      <input id="f-category" list="cat-list" placeholder="e.g. Salary, Rent, Groceries">
+      <label for="f-desc">Notes</label>
+      <textarea id="f-desc" placeholder="Optional"></textarea>
+      <div class="error" id="f-error"></div>
+      <button class="primary" type="submit" id="f-submit">Add payment</button>
+      <datalist id="cat-list"></datalist>
+      <datalist id="party-list"></datalist>
+
+      <div class="months" id="months"></div>
+    </form>
+
+    <div class="card">
+      <div class="filters">
+        <div><label for="q-month">Month</label><input type="month" id="q-month"></div>
+        <div><label for="q-from">From</label><input type="date" id="q-from"></div>
+        <div><label for="q-to">To</label><input type="date" id="q-to"></div>
+        <div><label for="q-kind">Type</label>
+          <select id="q-kind"><option value="">All</option><option value="in">Incoming</option><option value="out">Outgoing</option></select></div>
+        <div><label for="q-cat">Category</label><select id="q-cat"><option value="">All</option></select></div>
+        <div style="flex-basis:160px"><label for="q-text">Search</label><input id="q-text" placeholder="Payer, notes…"></div>
+      </div>
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px">
+        <span class="sub" id="count"></span>
+        <span><button type="button" id="clear-filters">Clear filters</button> <button type="button" id="export">Export CSV</button></span>
+      </div>
+      <table>
+        <thead><tr><th>Date</th><th>Who / Details</th><th>Category</th><th class="amt">Amount</th><th></th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const state = { kind: 'out', editId: null, rows: [] };
+const today = () => new Date().toLocaleDateString('en-CA'); // YYYY-MM-DD, local time
+
+const currency = () => localStorage.getItem('currency') || 'GBP';
+const money = n => new Intl.NumberFormat(undefined, { style: 'currency', currency: currency() }).format(n);
+const fmtDate = s => new Date(s + 'T00:00:00').toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, { headers: { 'Content-Type': 'application/json' }, ...opts });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+
+function filterParams() {
+  const p = new URLSearchParams();
+  if ($('q-from').value) p.set('from', $('q-from').value);
+  if ($('q-to').value) p.set('to', $('q-to').value);
+  if ($('q-kind').value) p.set('kind', $('q-kind').value);
+  if ($('q-cat').value) p.set('category', $('q-cat').value);
+  if ($('q-text').value.trim()) p.set('q', $('q-text').value.trim());
+  return p.toString();
+}
+
+function setKind(kind) {
+  state.kind = kind;
+  document.querySelectorAll('.kind-toggle button').forEach(b => b.classList.toggle('active', b.dataset.kind === kind));
+  $('party-label').textContent = kind === 'in' ? 'Received from' : 'Paid to';
+}
+
+async function refresh() {
+  const qs = filterParams();
+  const [rows, sum, cats] = await Promise.all([
+    api('/api/transactions?' + qs), api('/api/summary?' + qs), api('/api/categories'),
+  ]);
+  state.rows = rows;
+
+  $('s-in').textContent = money(sum.total_in);
+  $('s-out').textContent = money(sum.total_out);
+  $('s-net').textContent = money(sum.net);
+  $('s-net').style.color = sum.net < 0 ? 'var(--out)' : sum.net > 0 ? 'var(--in)' : '';
+  $('count').textContent = `${sum.count} payment${sum.count === 1 ? '' : 's'}`;
+
+  // category pickers
+  const curCat = $('q-cat').value;
+  $('q-cat').innerHTML = '<option value="">All</option>' + cats.map(c => `<option>${esc(c)}</option>`).join('');
+  $('q-cat').value = cats.includes(curCat) ? curCat : '';
+  $('cat-list').innerHTML = cats.map(c => `<option value="${esc(c)}">`).join('');
+  const parties = [...new Set(rows.map(r => r.party).filter(Boolean))].sort();
+  $('party-list').innerHTML = parties.map(p => `<option value="${esc(p)}">`).join('');
+
+  // table
+  $('rows').innerHTML = rows.length ? rows.map(r => `
+    <tr>
+      <td style="white-space:nowrap">${fmtDate(r.date)}</td>
+      <td>${esc(r.party || (r.kind === 'in' ? 'Income' : 'Expense'))}
+          ${r.description ? `<div class="sub">${esc(r.description)}</div>` : ''}</td>
+      <td>${r.category ? `<span class="pill">${esc(r.category)}</span>` : ''}</td>
+      <td class="amt ${r.kind}">${r.kind === 'in' ? '+' : '−'}${money(r.amount)}</td>
+      <td class="row-actions" style="white-space:nowrap">
+        <button data-edit="${r.id}" title="Edit">Edit</button>
+        <button data-del="${r.id}" title="Delete">✕</button></td>
+    </tr>`).join('') : `<tr><td colspan="5" class="empty">No payments yet. Add one using the form.</td></tr>`;
+
+  // monthly in/out bars (last 12 months in the current view)
+  const months = sum.by_month.slice(-12);
+  const max = Math.max(1, ...months.flatMap(m => [m.in, m.out]));
+  $('months').innerHTML = months.length ? '<h2>By month</h2>' + months.map(m => `
+    <div class="month-row" title="In ${money(m.in)} · Out ${money(m.out)}">
+      <span>${new Date(m.month + '-01T00:00:00').toLocaleDateString(undefined, { month: 'short', year: '2-digit' })}</span>
+      <div class="bars"><div class="bar in" style="width:${m.in / max * 100}%"></div>
+                        <div class="bar out" style="width:${m.out / max * 100}%"></div></div>
+      <span class="sub" style="text-align:right">${money(m.in - m.out)}</span>
+    </div>`).join('') : '';
+}
+
+function resetForm() {
+  state.editId = null;
+  $('form').reset();
+  $('f-date').value = today();
+  $('f-error').textContent = '';
+  $('form-title').textContent = 'Add payment';
+  $('f-submit').textContent = 'Add payment';
+  $('editing-note').style.display = 'none';
+}
+
+$('form').addEventListener('submit', async e => {
+  e.preventDefault();
+  const body = {
+    kind: state.kind, date: $('f-date').value, amount: $('f-amount').value,
+    party: $('f-party').value, category: $('f-category').value, description: $('f-desc').value,
+  };
+  try {
+    if (state.editId) await api('/api/transactions/' + state.editId, { method: 'PUT', body: JSON.stringify(body) });
+    else await api('/api/transactions', { method: 'POST', body: JSON.stringify(body) });
+    const keepKind = state.kind;
+    resetForm(); setKind(keepKind);
+    await refresh();
+    $('f-amount').focus();
+  } catch (err) { $('f-error').textContent = err.message; }
+});
+
+$('rows').addEventListener('click', async e => {
+  const editId = e.target.dataset.edit, delId = e.target.dataset.del;
+  if (editId) {
+    const r = state.rows.find(x => x.id == editId);
+    state.editId = r.id; setKind(r.kind);
+    $('f-date').value = r.date; $('f-amount').value = r.amount; $('f-party').value = r.party;
+    $('f-category').value = r.category; $('f-desc').value = r.description;
+    $('form-title').textContent = 'Edit payment'; $('f-submit').textContent = 'Save changes';
+    $('editing-note').style.display = 'block';
+    $('f-amount').focus();
+  }
+  if (delId && confirm('Delete this payment?')) {
+    await api('/api/transactions/' + delId, { method: 'DELETE' });
+    if (state.editId == delId) resetForm();
+    refresh();
+  }
+});
+
+document.querySelectorAll('.kind-toggle button').forEach(b => b.addEventListener('click', () => setKind(b.dataset.kind)));
+$('cancel-edit').addEventListener('click', resetForm);
+
+$('q-month').addEventListener('change', () => {
+  const m = $('q-month').value;
+  if (!m) { $('q-from').value = $('q-to').value = ''; }
+  else {
+    const [y, mo] = m.split('-').map(Number);
+    $('q-from').value = `${m}-01`;
+    $('q-to').value = `${m}-${String(new Date(y, mo, 0).getDate()).padStart(2, '0')}`;
+  }
+  refresh();
+});
+['q-from', 'q-to'].forEach(id => $(id).addEventListener('change', () => { $('q-month').value = ''; refresh(); }));
+['q-kind', 'q-cat'].forEach(id => $(id).addEventListener('change', refresh));
+let t; $('q-text').addEventListener('input', () => { clearTimeout(t); t = setTimeout(refresh, 250); });
+$('clear-filters').addEventListener('click', () => {
+  ['q-month', 'q-from', 'q-to', 'q-kind', 'q-cat', 'q-text'].forEach(id => $(id).value = '');
+  refresh();
+});
+$('export').addEventListener('click', () => { location.href = '/api/export.csv?' + filterParams(); });
+$('currency').value = currency();
+$('currency').addEventListener('change', () => { localStorage.setItem('currency', $('currency').value); refresh(); });
+
+resetForm();
+refresh();
+</script>
+</body>
+</html>
