@@ -183,6 +183,27 @@ def list_series(today=None):
     return rows
 
 
+PER_MONTH = {"monthly": 1.0, "weekly": 52 / 12}  # average occurrences per month
+
+
+def monthly_totals(today=None):
+    """What active recurring payments come to per month. Weekly ones count 52/12 times a month.
+    Stopped and ended series are excluded."""
+    totals = {"in": 0.0, "out": 0.0}
+    counts = {"in": 0, "out": 0}
+    for s in list_series(today):
+        if s["next_date"]:
+            totals[s["kind"]] += s["amount"] * PER_MONTH[s["frequency"]]
+            counts[s["kind"]] += 1
+    return {
+        "monthly_in": round(totals["in"], 2),
+        "monthly_out": round(totals["out"], 2),
+        "monthly_net": round(totals["in"] - totals["out"], 2),
+        "active_in": counts["in"],
+        "active_out": counts["out"],
+    }
+
+
 def validate(data):
     """Return (clean_row, error)."""
     try:
@@ -324,6 +345,8 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path.startswith("/api/"):
             catch_up()  # record any recurring payments that have fallen due
+        if path == "/api/series/monthly":
+            return self.send(200, monthly_totals())
         if path == "/api/series":
             return self.send(200, list_series())
         if path == "/api/transactions":

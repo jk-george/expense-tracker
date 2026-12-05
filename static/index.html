@@ -82,9 +82,9 @@
   </header>
 
   <section class="grid stats">
-    <div class="card stat"><div class="label">Money in</div><div class="value" id="s-in" style="color:var(--in)">–</div></div>
-    <div class="card stat"><div class="label">Money out</div><div class="value" id="s-out" style="color:var(--out)">–</div></div>
-    <div class="card stat"><div class="label">Net</div><div class="value" id="s-net">–</div></div>
+    <div class="card stat"><div class="label" id="l-in">Money in</div><div class="value" id="s-in" style="color:var(--in)">–</div><div class="sub" id="d-in"></div></div>
+    <div class="card stat"><div class="label" id="l-out">Money out</div><div class="value" id="s-out" style="color:var(--out)">–</div><div class="sub" id="d-out"></div></div>
+    <div class="card stat"><div class="label" id="l-net">Net</div><div class="value" id="s-net">–</div><div class="sub" id="d-net"></div></div>
   </section>
 
   <section class="grid layout">
@@ -198,16 +198,31 @@ function setKind(kind) {
 
 async function refresh() {
   const qs = filterParams();
-  const [rows, sum, cats, series] = await Promise.all([
+  const recurringView = state.view === 'recurring';
+  const [rows, sum, cats, series, monthly] = await Promise.all([
     api('/api/transactions?' + qs), api('/api/summary?' + qs), api('/api/categories'), api('/api/series'),
+    recurringView ? api('/api/series/monthly') : null,
   ]);
   state.rows = rows;
   renderSeries(series);
 
-  $('s-in').textContent = money(sum.total_in);
-  $('s-out').textContent = money(sum.total_out);
-  $('s-net').textContent = money(sum.net);
-  $('s-net').style.color = sum.net < 0 ? 'var(--out)' : sum.net > 0 ? 'var(--in)' : '';
+  // Recurring tab: what active recurring payments come to per month. Elsewhere: totals for the view.
+  const plural = (n, w) => `${n} recurring ${w}${n === 1 ? '' : 's'}`;
+  const stats = recurringView ? {
+    in: monthly.monthly_in, out: monthly.monthly_out, net: monthly.monthly_net,
+    labels: ['Monthly in', 'Monthly out', 'Monthly net'],
+    details: [`from ${plural(monthly.active_in, 'payment')}`, `from ${plural(monthly.active_out, 'payment')}`,
+              'weekly payments count as 52 ÷ 12 a month'],
+  } : {
+    in: sum.total_in, out: sum.total_out, net: sum.net,
+    labels: ['Money in', 'Money out', 'Net'], details: ['', '', ''],
+  };
+  ['in', 'out', 'net'].forEach((k, i) => {
+    $('l-' + k).textContent = stats.labels[i];
+    $('s-' + k).textContent = money(stats[k]);
+    $('d-' + k).textContent = stats.details[i];
+  });
+  $('s-net').style.color = stats.net < 0 ? 'var(--out)' : stats.net > 0 ? 'var(--in)' : '';
   $('count').textContent = `${sum.count} payment${sum.count === 1 ? '' : 's'}`;
 
   // category pickers
