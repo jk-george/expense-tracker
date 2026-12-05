@@ -11,6 +11,12 @@ A small local app for recording money coming in and going out, with the date of 
   the month, using the last day in shorter months (for example, the 31st becomes 28 Feb). The
   *Recurring* panel lists every series with its next due date and a **Stop** button. Stopping keeps
   the payments already recorded.
+- **Make an existing payment recurring:** edit a one-off payment and set *Repeats*. It becomes the
+  first payment of the series, and due dates since then are filled in. Payments you already typed in
+  are linked into the series rather than duplicated when they have the same direction, amount and
+  payee and are dated within 3 days of a due date.
+- **Views:** the tabs above the list switch between *All payments*, *↻ Recurring* and *One-off*.
+  Totals, by-month bars and CSV export follow the selected view.
 - **Edit / delete** any entry (for a recurring occurrence this affects that payment only), and **export to CSV** (respects filters)
 
 There is nothing to install: it uses only Python 3's standard library.
@@ -36,9 +42,9 @@ Options (environment variables):
 
 | Method | Path                     | Notes                                                    |
 |--------|--------------------------|----------------------------------------------------------|
-| GET    | `/api/transactions`      | Filters: `from`, `to` (YYYY-MM-DD), `kind` (`in`/`out`), `category`, `q` |
+| GET    | `/api/transactions`      | Filters: `from`, `to` (YYYY-MM-DD), `kind` (`in`/`out`), `category`, `q`, `recurrence` (`recurring`/`once`/`weekly`/`monthly`) |
 | POST   | `/api/transactions`      | JSON: `date`, `kind`, `amount`, `party`, `category`, `description`, plus optional `recurrence` (`once`/`weekly`/`monthly`) and `end_date` |
-| PUT    | `/api/transactions/{id}` | Same body as POST                                        |
+| PUT    | `/api/transactions/{id}` | Same body as POST. `recurrence` of `weekly`/`monthly` turns a one-off into a series (409 if it is already recurring) |
 | DELETE | `/api/transactions/{id}` |                                                          |
 | GET    | `/api/summary`           | Totals, by month and by category (same filters)          |
 | GET    | `/api/export.csv`        | CSV download (same filters)                              |

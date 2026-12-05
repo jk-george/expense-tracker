@@ -88,10 +88,33 @@ def occurrence(start, frequency, n):
     return add_months(start, n)
 
 
-def catch_up(today=None):
-    """Record every recurring occurrence due on or before today. Returns how many were added."""
+MATCH_WINDOW_DAYS = 3
+
+
+def find_match(conn, s, d):
+    """An existing one-off payment that looks like series `s`'s occurrence on date `d`:
+    same direction, amount and payee (case-insensitive), dated within MATCH_WINDOW_DAYS.
+    Lets a series adopt payments you already entered by hand instead of duplicating them.
+    Series without a payee never match, to avoid linking unrelated same-amount payments."""
+    if not s["party"].strip():
+        return None
+    window = timedelta(days=MATCH_WINDOW_DAYS)
+    row = conn.execute(
+        """SELECT id FROM transactions
+           WHERE series_id IS NULL AND kind = ? AND abs(amount - ?) < 0.005
+             AND lower(trim(party)) = lower(trim(?)) AND date BETWEEN ? AND ?
+           ORDER BY abs(julianday(date) - julianday(?)), id LIMIT 1""",
+        (s["kind"], s["amount"], s["party"], (d - window).isoformat(), (d + window).isoformat(),
+         d.isoformat()),
+    ).fetchone()
+    return row["id"] if row else None
+
+
+def catch_up(today=None, stats=None):
+    """Record every recurring occurrence due on or before today. Returns how many were added.
+    If `stats` is a dict, stats['linked'] counts existing payments adopted instead of added."""
     today = today or date.today()
-    added = 0
+    added = linked = 0
     with _catch_up_lock, db() as conn:
         for s in conn.execute("SELECT * FROM series WHERE active = 1").fetchall():
             start = date.fromisoformat(s["start_date"])
@@ -104,16 +127,49 @@ def catch_up(today=None):
                     break
                 if d > today:
                     break
-                conn.execute(
-                    f"INSERT INTO transactions ({', '.join(FIELDS)}, recurrence, series_id) "
-                    f"VALUES ({', '.join('?' * (len(FIELDS) + 2))})",
-                    [d.isoformat(), s["kind"], s["amount"], s["category"], s["party"],
-                     s["description"], s["frequency"], s["id"]],
-                )
+                match = find_match(conn, s, d)
+                if match:
+                    conn.execute("UPDATE transactions SET recurrence = ?, series_id = ? WHERE id = ?",
+                                 (s["frequency"], s["id"], match))
+                    linked += 1
+                else:
+                    conn.execute(
+                        f"INSERT INTO transactions ({', '.join(FIELDS)}, recurrence, series_id) "
+                        f"VALUES ({', '.join('?' * (len(FIELDS) + 2))})",
+                        [d.isoformat(), s["kind"], s["amount"], s["category"], s["party"],
+                         s["description"], s["frequency"], s["id"]],
+                    )
+                    added += 1
                 n += 1
-                added += 1
             conn.execute("UPDATE series SET generated = ? WHERE id = ?", (n, s["id"]))
+    if stats is not None:
+        stats["linked"] = stats.get("linked", 0) + linked
     return added
+
+
+def convert_to_series(tid, row, frequency, end_date):
+    """Turn one-off payment `tid` (already updated to `row`) into the first occurrence of a
+    new series, then record/link the occurrences that have fallen due since.
+    Returns the response dict, or None if the payment is missing or already recurring."""
+    with db() as conn:
+        cur = conn.execute(
+            "INSERT INTO series (kind, amount, category, party, description, frequency, start_date, "
+            "end_date, generated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)",
+            [row["kind"], row["amount"], row["category"], row["party"], row["description"],
+             frequency, row["date"], end_date],
+        )
+        sid = cur.lastrowid
+        cur = conn.execute(
+            "UPDATE transactions SET recurrence = ?, series_id = ? WHERE id = ? AND series_id IS NULL",
+            (frequency, sid, tid),
+        )
+        if cur.rowcount == 0:
+            conn.rollback()
+            return None
+    stats = {}
+    added = catch_up(stats=stats)
+    return {**row, "id": tid, "recurrence": frequency, "series_id": sid,
+            "payments_added": added, "payments_linked": stats.get("linked", 0)}
 
 
 def list_series(today=None):
@@ -182,6 +238,12 @@ def query_transactions(params):
     if params.get("kind") in ("in", "out"):
         sql += " AND kind = ?"
         args.append(params["kind"])
+    rec = params.get("recurrence")
+    if rec == "recurring":
+        sql += " AND recurrence != 'once'"
+    elif rec in RECURRENCES:
+        sql += " AND recurrence = ?"
+        args.append(rec)
     if params.get("category"):
         sql += " AND category = ?"
         args.append(params["category"])
@@ -329,14 +391,26 @@ class Handler(BaseHTTPRequestHandler):
         row, err = validate(data)
         if err:
             return self.send(400, {"error": err})
+        rec, end, err = validate_recurrence(data, row["date"])
+        if err:
+            return self.send(400, {"error": err})
         with db() as conn:
-            cur = conn.execute(
+            existing = conn.execute("SELECT recurrence FROM transactions WHERE id = ?", (tid,)).fetchone()
+            if existing is None:
+                return self.send(404, {"error": "not found"})
+            if rec != "once" and existing["recurrence"] != "once":
+                return self.send(409, {"error": "this payment is already part of a recurring series"})
+            conn.execute(
                 f"UPDATE transactions SET {', '.join(f + ' = ?' for f in FIELDS)} WHERE id = ?",
                 [row[f] for f in FIELDS] + [tid],
             )
-        if cur.rowcount == 0:
-            return self.send(404, {"error": "not found"})
-        self.send(200, {**row, "id": tid})
+        if rec == "once":
+            return self.send(200, {**row, "id": tid, "recurrence": existing["recurrence"]})
+        # Convert this one-off into the first payment of a new recurring series.
+        result = convert_to_series(tid, row, rec, end)
+        if result is None:
+            return self.send(409, {"error": "this payment is already part of a recurring series"})
+        self.send(200, result)
 
     def do_DELETE(self):
         sid = self.item_id("series")
