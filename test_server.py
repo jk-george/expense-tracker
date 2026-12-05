@@ -164,6 +164,26 @@ def _fixed_catch_up(today):
     return lambda today_=None, stats=None: _real_catch_up(today, stats)
 
 
+class MonthlyTotals(TempDB):
+    def test_weekly_normalised_and_inactive_excluded(self):
+        self.add_series("2026-12-01", "monthly", amount=950)              # out, monthly
+        self.add_series("2026-12-01", "weekly", amount=12)                # out, weekly -> 52
+        self.add_series("2026-01-01", "monthly", end="2026-02-01", amount=500)  # ended
+        stopped = self.add_series("2026-12-01", "monthly", amount=99)
+        with server.db() as conn:
+            conn.execute("UPDATE series SET active = 0 WHERE id = ?", (stopped,))
+            conn.execute("INSERT INTO series (kind, amount, party, frequency, start_date) "
+                         "VALUES ('in', 2500, 'Employer', 'monthly', '2026-11-28')")
+        server.catch_up(date(2026, 12, 5))
+        self.assertEqual(server.monthly_totals(date(2026, 12, 5)), {
+            "monthly_in": 2500.0, "monthly_out": 1002.0, "monthly_net": 1498.0,
+            "active_in": 1, "active_out": 2,
+        })
+
+    def test_empty(self):
+        self.assertEqual(server.monthly_totals()["monthly_net"], 0)
+
+
 class Migration(unittest.TestCase):
     def test_old_database_gains_recurrence_columns(self):
         with tempfile.TemporaryDirectory() as tmp:

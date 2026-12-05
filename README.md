@@ -16,7 +16,9 @@ A small local app for recording money coming in and going out, with the date of 
   are linked into the series rather than duplicated when they have the same direction, amount and
   payee and are dated within 3 days of a due date.
 - **Views:** the tabs above the list switch between *All payments*, *↻ Recurring* and *One-off*.
-  Totals, by-month bars and CSV export follow the selected view.
+  Totals, by-month bars and CSV export follow the selected view. On the *Recurring* tab the cards at
+  the top show **Monthly in / out / net** for active recurring payments instead. Weekly payments count
+  as 52 ÷ 12 (about 4.33) a month, and stopped or ended series are left out.
 - **Edit / delete** any entry (for a recurring occurrence this affects that payment only), and **export to CSV** (respects filters)
 
 There is nothing to install: it uses only Python 3's standard library.
@@ -49,6 +51,7 @@ Options (environment variables):
 | GET    | `/api/summary`           | Totals, by month and by category (same filters)          |
 | GET    | `/api/export.csv`        | CSV download (same filters)                              |
 | GET    | `/api/series`            | Recurring payments, with `next_date`                     |
+| GET    | `/api/series/monthly`    | Monthly in/out/net of active recurring payments          |
 | DELETE | `/api/series/{id}`       | Stop a recurring payment (recorded payments are kept)    |
 
 ## Tests
